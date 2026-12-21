@@ -10,7 +10,7 @@ DATA_FILE = os.environ.get("DATA_FILE", "data.json")
 # 對外公開時務必設定這兩個環境變數
 API_KEY = os.environ.get("API_KEY", "")            # ESP32 上傳用的金鑰
 VIEW_PASSWORD = os.environ.get("VIEW_PASSWORD", "")  # 看網頁用的密碼（帳號任意）
-MAX_RECORDS = 2000
+MAX_RECORDS = 6000  # 以 15 秒一筆約 25 小時
 lock = threading.Lock()
 records = []
 
@@ -65,7 +65,10 @@ def upload():
 
 @app.get("/api/data")
 def read():
-    limit = min(int(request.args.get("limit", 200)), MAX_RECORDS)
+    try:
+        limit = max(1, min(int(request.args.get("limit", 200)), MAX_RECORDS))
+    except ValueError:
+        limit = 200
     with lock:
         return jsonify(records[-limit:])
 
@@ -81,71 +84,246 @@ def clear():
 PAGE = r"""<!DOCTYPE html>
 <html lang="zh-Hant"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ESP32 即時資料</title>
+<title>我的植物</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🌱</text></svg>">
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <style>
-:root{--bg:#f5f6f8;--card:#fff;--text:#1d2330;--muted:#6b7385;--line:#e3e6ec;--ok:#1a9d57;--bad:#d64545}
-@media(prefers-color-scheme:dark){:root{--bg:#12151c;--card:#1b2030;--text:#e8ebf2;--muted:#8d96ab;--line:#2a3045}}
+:root{
+  --bg1:#eef6ea;--bg2:#f8fbf5;--card:#ffffff;--text:#1f2d1f;--muted:#6b7d6b;--line:#dce7d8;
+  --ok:#3f9b4f;--dry:#e07a3f;--wet:#3b82c4;--sun:#e0a82e;--temp:#d9534f;--hum:#3b82c4;
+}
+@media(prefers-color-scheme:dark){:root{
+  --bg1:#0e1611;--bg2:#121c15;--card:#18241b;--text:#e6efe6;--muted:#93a593;--line:#26372b;
+  --ok:#5cc16d;--dry:#f09156;--wet:#5fa3e0;--sun:#f0c04a;--temp:#ef7470;--hum:#5fa3e0;
+}}
 *{box-sizing:border-box}
-body{margin:0;padding:16px;background:var(--bg);color:var(--text);font-family:system-ui,"Noto Sans TC",sans-serif}
-.wrap{max-width:960px;margin:0 auto}
-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}
-h1{font-size:20px;margin:0}
-#status{font-size:13px;color:var(--muted)}
-#status::before{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--bad);margin-right:6px}
+body{margin:0;min-height:100vh;color:var(--text);
+  background:linear-gradient(180deg,var(--bg1),var(--bg2));
+  font-family:system-ui,"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif}
+.wrap{max-width:1000px;margin:0 auto;padding:18px 16px 40px}
+header{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:16px}
+h1{margin:0;font-size:24px;letter-spacing:.5px}
+h1 span{margin-right:6px}
+#status{font-size:13px;color:var(--muted);background:var(--card);border:1px solid var(--line);
+  padding:5px 12px;border-radius:999px}
+#status::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;
+  background:var(--dry);margin-right:7px}
 #status.on::before{background:var(--ok)}
-.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:14px}
-.card,.box{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px}
-.card .k{font-size:13px;color:var(--muted)}
-.card .v{font-size:28px;font-weight:600;margin-top:4px}
-.box{margin-bottom:14px}
-.chart{position:relative;height:300px}
-.tablewrap{overflow-x:auto;max-height:260px;overflow-y:auto}
+.top{display:grid;grid-template-columns:minmax(260px,340px) 1fr;gap:14px;margin-bottom:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px;
+  box-shadow:0 1px 3px rgba(0,0,0,.04)}
+.gaugebox{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center}
+.gaugebox .title{font-size:14px;color:var(--muted);margin-bottom:6px}
+.ring{position:relative;width:200px;height:200px}
+.ring svg{width:100%;height:100%;transform:rotate(-90deg)}
+.ring .bg{stroke:var(--line)}
+.ring .arc{transition:stroke-dasharray .6s ease,stroke .4s}
+.ring .mid{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+.ring .num{font-size:46px;font-weight:700;line-height:1}
+.ring .num small{font-size:20px;font-weight:500;color:var(--muted)}
+#soilText{margin-top:10px;font-size:17px;font-weight:600}
+#soilHint{font-size:13px;color:var(--muted);margin-top:2px}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:14px}
+.small .k{font-size:14px;color:var(--muted)}
+.small .v{font-size:34px;font-weight:700;margin-top:6px}
+.small .v small{font-size:15px;font-weight:500;color:var(--muted);margin-left:3px}
+.sec{margin-bottom:14px}
+.sechead{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px}
+.sechead strong{font-size:16px}
+.seg{display:flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.seg button{border:0;background:none;color:var(--muted);padding:5px 12px;cursor:pointer;font-size:13px}
+.seg button.on{background:var(--ok);color:#fff}
+.chart{position:relative;height:250px}
+.tablewrap{overflow-x:auto;max-height:280px;overflow-y:auto}
 table{width:100%;border-collapse:collapse;font-size:13px}
-th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
-button{background:none;border:1px solid var(--line);color:var(--muted);border-radius:8px;padding:4px 10px;cursor:pointer}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{color:var(--muted);font-weight:600;position:sticky;top:0;background:var(--card)}
+.foot{display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--muted);margin-top:6px}
+.foot button{background:none;border:1px solid var(--line);color:var(--muted);border-radius:8px;padding:4px 10px;cursor:pointer}
+@media(max-width:720px){.top{grid-template-columns:1fr}.small .v{font-size:28px}}
 </style></head>
 <body><div class="wrap">
-<header><h1>ESP32 即時資料</h1><span id="status">等待資料…</span></header>
-<div class="cards" id="cards"></div>
-<div class="box"><div class="chart"><canvas id="chart"></canvas></div></div>
-<div class="box"><div style="display:flex;justify-content:space-between;margin-bottom:8px">
-<strong>最近紀錄</strong><button id="clear">清除全部資料</button></div>
-<div class="tablewrap"><table id="table"></table></div></div>
+<header>
+  <h1><span>🌱</span><b id="name"></b></h1>
+  <div id="status">等待資料…</div>
+</header>
+
+<div class="top">
+  <div class="card gaugebox">
+    <div class="title">土壤濕度</div>
+    <div class="ring">
+      <svg viewBox="0 0 160 160">
+        <circle class="bg" cx="80" cy="80" r="70" fill="none" stroke-width="14"/>
+        <circle class="arc" id="arc" cx="80" cy="80" r="70" fill="none" stroke-width="14" stroke-linecap="round" stroke-dasharray="0 440"/>
+      </svg>
+      <div class="mid"><div class="num"><span id="pct">--</span><small>%</small></div></div>
+    </div>
+    <div id="soilText">等待資料</div>
+    <div id="soilHint"></div>
+  </div>
+  <div class="grid">
+    <div class="card small"><div class="k">🌡️ 溫度</div><div class="v"><span id="t">--</span><small>°C</small></div></div>
+    <div class="card small"><div class="k">💧 空氣濕度</div><div class="v"><span id="h">--</span><small>%</small></div></div>
+    <div class="card small"><div class="k">☀️ 光照</div><div class="v"><span id="l">--</span><small>%</small></div></div>
+    <div class="card small"><div class="k">🚿 澆水次數</div><div class="v"><span id="w">--</span><small>次</small></div></div>
+  </div>
 </div>
+
+<div class="card sec">
+  <div class="sechead"><strong>土壤濕度趨勢</strong>
+    <div class="seg" id="seg"><button data-r="1" class="on">1 小時</button><button data-r="6">6 小時</button><button data-r="24">24 小時</button></div>
+  </div>
+  <div class="chart"><canvas id="cSoil"></canvas></div>
+</div>
+
+<div class="card sec">
+  <div class="sechead"><strong>溫度・空氣濕度・光照</strong></div>
+  <div class="chart"><canvas id="cEnv"></canvas></div>
+</div>
+
+<div class="card sec">
+  <div class="sechead"><strong>最近紀錄</strong></div>
+  <div class="tablewrap"><table id="table"></table></div>
+  <div class="foot"><span>資料每 3 秒自動更新</span><button id="clear">清除全部資料</button></div>
+</div>
+</div>
+
 <script>
-const COLORS=["#e5484d","#3b82f6","#16a34a","#f59e0b","#8b5cf6","#06b6d4"];
-let chart;
-function fmt(ts){return new Date(ts).toLocaleTimeString("zh-TW",{hour12:false})}
-async function refresh(){
-  let data;
-  try{data=await (await fetch("/api/data?limit=200")).json()}catch(e){return}
-  const st=document.getElementById("status");
-  if(!data.length){st.textContent="尚未收到資料";st.className="";return}
-  const last=data[data.length-1];
-  const online=Date.now()-last.ts<30000;
-  st.className=online?"on":"";
-  st.textContent=(online?"線上 · ":"離線 · ")+last.device+" · 最後更新 "+fmt(last.ts);
-  const keys=[...new Set(data.flatMap(r=>Object.keys(r.values)))];
-  document.getElementById("cards").innerHTML=keys.map(k=>
-    `<div class="card"><div class="k">${k}</div><div class="v">${last.values[k]??"-"}</div></div>`).join("");
-  const datasets=keys.map((k,i)=>({label:k,data:data.map(r=>r.values[k]??null),
-    borderColor:COLORS[i%COLORS.length],backgroundColor:COLORS[i%COLORS.length],
-    tension:.3,pointRadius:0,borderWidth:2,spanGaps:true}));
-  const labels=data.map(r=>fmt(r.ts));
-  if(!chart){
-    chart=new Chart(document.getElementById("chart"),{type:"line",data:{labels,datasets},
-      options:{responsive:true,maintainAspectRatio:false,animation:false,
-      interaction:{mode:"index",intersect:false},scales:{x:{ticks:{maxTicksLimit:8}}}}});
-  }else{chart.data.labels=labels;chart.data.datasets=datasets;chart.update()}
-  document.getElementById("table").innerHTML=
-    "<tr><th>時間</th><th>裝置</th>"+keys.map(k=>`<th>${k}</th>`).join("")+"</tr>"+
-    data.slice(-30).reverse().map(r=>`<tr><td>${fmt(r.ts)}</td><td>${r.device}</td>`+
-      keys.map(k=>`<td>${r.values[k]??"-"}</td>`).join("")+"</tr>").join("");
+const PLANT_NAME = "我的植物";   // 想改標題改這裡
+const SOIL_LOW = 30, SOIL_HIGH = 70;  // 只影響顏色與文字提示；實際澆水門檻在 ESP32 程式裡
+const RANGES = {1:{ms:3600e3,limit:300}, 6:{ms:21600e3,limit:1500}, 24:{ms:86400e3,limit:6000}};
+let range = 1, cSoil = null, cEnv = null;
+
+const $ = id => document.getElementById(id);
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const pad = n => String(n).padStart(2, "0");
+const hm = ts => { const d = new Date(ts); return pad(d.getHours()) + ":" + pad(d.getMinutes()); };
+const hms = ts => hm(ts) + ":" + pad(new Date(ts).getSeconds());
+const md = ts => { const d = new Date(ts); return (d.getMonth() + 1) + "/" + d.getDate() + " " + hm(ts); };
+const val = (r, k) => (r.values && r.values[k] != null) ? r.values[k] : null;
+const show = (id, v, d = 0) => { $(id).textContent = v == null ? "--" : Number(v).toFixed(d); };
+
+$("name").textContent = PLANT_NAME;
+document.title = "🌱 " + PLANT_NAME;
+
+function gauge(p) {
+  const C = 2 * Math.PI * 70, arc = $("arc");
+  let color, text, hint = "";
+  if (p == null) {
+    p = 0; color = css("--muted"); text = "沒有土壤資料"; $("pct").textContent = "--";
+  } else {
+    $("pct").textContent = Math.round(p);
+    if (p < SOIL_LOW) { color = css("--dry"); text = "太乾了，需要澆水"; hint = "低於 " + SOIL_LOW + "% 會自動澆水"; }
+    else if (p > SOIL_HIGH) { color = css("--wet"); text = "偏濕"; hint = "先不用澆水"; }
+    else { color = css("--ok"); text = "剛剛好"; hint = "狀態良好"; }
+  }
+  arc.style.stroke = color;
+  arc.style.strokeDasharray = (C * p / 100) + " " + C;
+  $("soilText").textContent = text;
+  $("soilText").style.color = color;
+  $("soilHint").textContent = hint;
 }
-document.getElementById("clear").onclick=async()=>{
-  if(confirm("確定要清除所有資料？")){await fetch("/api/clear",{method:"POST"});chart&&chart.destroy();chart=null;refresh()}};
-refresh();setInterval(refresh,3000);
+
+function baseOpts(extraScales) {
+  return {
+    responsive: true, maintainAspectRatio: false, animation: false,
+    interaction: { mode: "index", intersect: false },
+    plugins: { legend: { labels: { usePointStyle: true, boxWidth: 8 } } },
+    scales: Object.assign({ x: { grid: { display: false }, ticks: { maxTicksLimit: 6 } } }, extraScales)
+  };
+}
+
+function initCharts() {
+  Chart.defaults.color = css("--muted");
+  Chart.defaults.borderColor = css("--line");
+  Chart.defaults.font.family = 'system-ui,"Noto Sans TC","Microsoft JhengHei",sans-serif';
+  const ok = css("--ok");
+  cSoil = new Chart($("cSoil"), {
+    type: "line",
+    data: { labels: [], datasets: [
+      { label: "土壤濕度 %", data: [], borderColor: ok, backgroundColor: ok + "33", fill: true, tension: .3, pointRadius: 0, borderWidth: 2.5 },
+      { label: "澆水門檻", data: [], borderColor: css("--dry"), borderDash: [6, 5], pointRadius: 0, borderWidth: 1.5, fill: false }
+    ]},
+    options: baseOpts({ y: { min: 0, max: 100 } })
+  });
+  cEnv = new Chart($("cEnv"), {
+    type: "line",
+    data: { labels: [], datasets: [
+      { label: "空氣濕度 %", data: [], borderColor: css("--hum"), tension: .3, pointRadius: 0, borderWidth: 2, yAxisID: "y" },
+      { label: "光照 %", data: [], borderColor: css("--sun"), tension: .3, pointRadius: 0, borderWidth: 2, yAxisID: "y" },
+      { label: "溫度 °C", data: [], borderColor: css("--temp"), tension: .3, pointRadius: 0, borderWidth: 2, yAxisID: "y2" }
+    ]},
+    options: baseOpts({
+      y: { min: 0, max: 100, title: { display: true, text: "% " } },
+      y2: { position: "right", grid: { drawOnChartArea: false }, title: { display: true, text: "°C" } }
+    })
+  });
+}
+
+function sample(arr, max = 300) {
+  if (arr.length <= max) return arr;
+  const step = Math.ceil(arr.length / max), out = [];
+  for (let i = 0; i < arr.length; i += step) out.push(arr[i]);
+  if (out[out.length - 1] !== arr[arr.length - 1]) out.push(arr[arr.length - 1]);
+  return out;
+}
+
+async function refresh() {
+  let all;
+  try {
+    const res = await fetch("/api/data?limit=" + RANGES[range].limit);
+    if (!res.ok) return;
+    all = await res.json();
+  } catch (e) { return; }
+
+  const st = $("status");
+  if (!all.length) { st.className = ""; st.textContent = "尚未收到資料"; return; }
+
+  const last = all[all.length - 1];
+  const online = Date.now() - last.ts < 60000;
+  st.className = online ? "on" : "";
+  st.textContent = (online ? "線上" : "離線") + " · " + last.device + " · 最後更新 " + hms(last.ts);
+
+  gauge(val(last, "soil"));
+  show("t", val(last, "temperature"), 1);
+  show("h", val(last, "humidity"), 0);
+  show("l", val(last, "light"), 0);
+  show("w", val(last, "water_count"), 0);
+
+  const shown = sample(all.filter(r => r.ts >= Date.now() - RANGES[range].ms));
+  const labels = shown.map(r => range === 1 ? hm(r.ts) : md(r.ts));
+  cSoil.data.labels = labels;
+  cSoil.data.datasets[0].data = shown.map(r => val(r, "soil"));
+  cSoil.data.datasets[1].data = shown.map(() => SOIL_LOW);
+  cSoil.update();
+  cEnv.data.labels = labels;
+  cEnv.data.datasets[0].data = shown.map(r => val(r, "humidity"));
+  cEnv.data.datasets[1].data = shown.map(r => val(r, "light"));
+  cEnv.data.datasets[2].data = shown.map(r => val(r, "temperature"));
+  cEnv.update();
+
+  const f = v => v == null ? "-" : v;
+  $("table").innerHTML =
+    "<tr><th>時間</th><th>溫度 °C</th><th>空氣濕度 %</th><th>土壤濕度 %</th><th>光照 %</th><th>澆水次數</th></tr>" +
+    all.slice(-20).reverse().map(r =>
+      "<tr><td>" + hms(r.ts) + "</td><td>" + f(val(r, "temperature")) + "</td><td>" + f(val(r, "humidity")) +
+      "</td><td>" + f(val(r, "soil")) + "</td><td>" + f(val(r, "light")) + "</td><td>" + f(val(r, "water_count")) + "</td></tr>"
+    ).join("");
+}
+
+$("seg").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  range = Number(b.dataset.r);
+  document.querySelectorAll("#seg button").forEach(x => x.classList.toggle("on", x === b));
+  refresh();
+});
+$("clear").onclick = async () => {
+  if (confirm("確定要清除所有資料？")) { await fetch("/api/clear", { method: "POST" }); refresh(); }
+};
+
+initCharts();
+refresh();
+setInterval(refresh, 3000);
 </script></body></html>"""
 
 
